@@ -85,6 +85,11 @@ function minid(@nospecialize(node), stmts, id)
     if isa(node, SSAValue)
         id = min(id, node.id)
         stmt = stmts[node.id]
+        if isa(stmt, SlotNumber)
+            # A slot read (e.g., an anonymous `TypeVar`) depends on the statement that assigned it
+            j = findprev(s -> isexpr(s, :(=)) && s.args[1] == stmt, stmts, node.id - 1)
+            j === nothing || return minid(stmts[j], stmts, min(id, j))
+        end
         return minid(stmt, stmts, id)
     elseif isa(node, Expr)
         for a in node.args

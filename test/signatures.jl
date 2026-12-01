@@ -626,6 +626,25 @@ end
     @test LoweredCodeUtils.identify_framemethod_calls(frame) isa Any  # must not throw
 end
 
+module AnonTypeVarKw
+struct Foo{T} end
+end
+
+@testset "Keyword methods with an anonymous type variable in the signature" begin
+    # The slot holding an anonymous `TypeVar` (`<:Integer`) is assigned before the signature's
+    # SSA values, so the signature has to be walked back to that assignment.
+    for ex in (:((h::Foo{<:Integer})(x; kw...) = 1),
+               :((::Type{<:Foo})(x; kw...) = 1),
+               :(fanon(x::Vector{<:Integer}; kw...) = 1))
+        Core.eval(AnonTypeVarKw, ex)
+        frame = Frame(AnonTypeVarKw, ex)
+        @test_logs rename_framemethods!(frame)
+        signatures = MethodInfoKey[]
+        @test_logs methoddefs!(signatures, frame; define=false)
+        @test length(signatures) == 3  # the keyword-less method, the keyword sorter and the body method
+    end
+end
+
 module FoldedCallees
 struct Callable end
 end
