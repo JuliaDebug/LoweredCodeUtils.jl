@@ -81,14 +81,25 @@ end
 signature(interp::Interpreter, frame::Frame, pc::Int) = signature(interp, frame, pc_expr(frame, pc), pc)
 signature(frame::Frame, pc::Int) = signature(RecursiveInterpreter(), frame, pc)
 
-function minid(@nospecialize(node), stmts, id)
+# Return the first of the statements that compute `node`, which is used by statement `pc`, or
+# `id` if that is lower. This follows SSAValues, and the slots assigned in the signature that
+# `pc` belongs to (e.g., lowering assigns the `TypeVar` of `<:Integer` to a slot).
+function minid(@nospecialize(node), stmts, id, pc)
     if isa(node, SSAValue)
-        id = min(id, node.id)
-        stmt = stmts[node.id]
-        return minid(stmt, stmts, id)
+        return minid(getrhs(stmts[node.id]), stmts, min(id, node.id), node.id)
+    elseif isa(node, SlotNumber)
+        for i = pc-1:-1:1
+            stmt = stmts[i]
+            # A slot assigned before the previous method definition is not part of this
+            # signature, and the statements that follow it may have side effects
+            ismethod(stmt) && break
+            if isexpr(stmt, :(=)) && stmt.args[1] === node
+                return minid(stmt.args[2], stmts, min(id, i), i)
+            end
+        end
     elseif isa(node, Expr)
         for a in node.args
-            id = minid(a, stmts, id)
+            id = minid(a, stmts, id, pc)
         end
     end
     return id
@@ -96,7 +107,7 @@ end
 
 function signature_top(frame, stmt::Expr, pc)
     @assert ismethod3(stmt)
-    return minid(method_sig(stmt), frame.framecode.src.code, pc)
+    return minid(method_sig(stmt), frame.framecode.src.code, pc, pc)
 end
 
 function step_through_methoddef(interp::Interpreter, frame::Frame, @nospecialize(stmt))
@@ -449,14 +460,6 @@ function get_running_name(interp::Interpreter, frame::Frame, pc::Int, name::Glob
         return name, pc, nothing
     end
     pctop, isgen, pcmeth = nameinfo
-    # Sometimes signature_top---which follows SSAValue links backwards to find the first
-    # line needed to define the signature---misses out on a SlotNumber assignment.
-    # Fix https://github.com/timholy/Revise.jl/issues/422
-    stmt = pc_expr(frame, pctop)
-    while pctop > 1 && isa(stmt, SlotNumber) && !isassigned(frame.framedata.locals, pctop)
-        pctop -= 1
-        stmt = pc_expr(frame, pctop)
-    end   # end fix
     methinfo, lastpcparent = signature(interp, frame, pctop)
     # Other methods may be defined among the statements of the caller's signature
     while methinfo !== nothing && frame.pc < pcmeth

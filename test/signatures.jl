@@ -450,6 +450,33 @@ bodymethtest5(x, y=Dict(1=>2)) = 5
     methoddefs!(signatures, frame; define=false)
     @test typeof(Lowering422.fneg) ∈ Set(Base.unwrap_unionall(sig).parameters[1] for (_, sig) in signatures)
 
+    # Lowering assigns the `TypeVar`s of anonymous type parameters to slots (issue #173)
+    Core.eval(Lowering, :(struct Callable173{T} end))
+    for (ex, f, argtypes) in (
+            (:(f173(x::T; kw...) where {T<:Vector{<:Integer}} = 1), () -> Lowering.f173, (Vector{Int},)),
+            (:(g173(x::S, y::T; k=1) where {S<:Vector{<:Integer}, T<:Vector{<:S}} = 1), () -> Lowering.g173, (Vector{Int}, Vector{Vector{Int}})),
+            (:((h::Callable173{<:Integer})(x; kw...) = 1), () -> Lowering.Callable173{Int}(), (Int,)),
+            (:((::Type{<:Callable173})(x; kw...) = 1), () -> Lowering.Callable173{Int}, (Int,)),
+        )
+        Core.eval(Lowering, ex)
+        bodyfunc = @invokelatest Base.bodyfunction(@invokelatest which((@invokelatest f()), argtypes))
+        frame = Frame(Lowering, ex)
+        methranges = @test_logs rename_framemethods!(frame)
+        @test haskey(methranges, GlobalRef(Lowering, nameof(bodyfunc)))
+    end
+    # Statements before the signature are not executed, even if they assign a slot that it uses
+    ex = :(let T = Vector{Int}
+        push!(ran173, 1)
+        global l173(x::T; k=1) = 1
+    end)
+    Core.eval(Lowering, :(const ran173 = Int[]))
+    Core.eval(Lowering, ex)
+    @test length(Lowering.ran173) == 1
+    Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do
+        rename_framemethods!(Frame(Lowering, ex))
+    end
+    @test length(Lowering.ran173) == 1
+
     # Scoped names (https://github.com/timholy/Revise.jl/issues/568)
     ex = :(f568() = -1)
     Core.eval(Lowering, ex)
