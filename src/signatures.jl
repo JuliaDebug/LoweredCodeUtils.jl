@@ -461,6 +461,29 @@ function replacename!(args::AbstractVector, pr)
     return args
 end
 
+# The name of the generator of `meth`, or `nothing` if `meth` is not a generated method
+function running_generator_name(meth::Method, mod::Module)
+    isdefined(meth, :generator) || return nothing
+    return GlobalRef(mod, nameof(meth.generator.gen))
+end
+
+# The name of the gensymmed method of `mod` that `meth` forwards to in its final statement, as the
+# methods created for a keyword-argument definition do. Returns `nothing` if `meth` has any other form.
+function running_body_name(meth::Method, mod::Module)
+    isdefined(meth, :generator) && return nothing   # a forwarding method is never generated
+    code = Base.uncompressed_ast(meth).code
+    length(code) > 1 || return nothing
+    bodystmt = code[end-1]
+    isexpr(bodystmt, :call) || return nothing
+    ref = getcallee(bodystmt)
+    if isa(ref, SSAValue) || isa(ref, Core.SSAValue)
+        ref = code[ref.id]
+    end
+    # An ordinary method can also end in a call, e.g. `f(x) = g(x)` or `(f::F)(x) = f(x, 1)` (issue #69)
+    isa(ref, GlobalRef) && ref.mod === mod && startswith(String(ref.name), '#') || return nothing
+    return ref
+end
+
 function get_running_name(interp::Interpreter, frame::Frame, pc::Int, name::GlobalRef)
     nameinfo = find_name_caller_sig(interp, frame, pc, name)
     if nameinfo === nothing
@@ -483,21 +506,12 @@ function get_running_name(interp::Interpreter, frame::Frame, pc::Int, name::Glob
     # default (caller task) world, which may be older than the world this method was defined in.
     methparent = whichtt(sigtparent, mt; world=Base.get_world_counter())
     methparent === nothing && return name, pc, lastpcparent  # caller isn't defined, no correction is needed
-    if isgen
-        cname = GlobalRef(moduleof(frame), nameof(methparent.generator.gen))
-    else
-        bodyparent = Base.uncompressed_ast(methparent)
-        bodystmt = bodyparent.code[end-1]
-        @assert isexpr(bodystmt, :call)
-        ref = getcallee(bodystmt)
-        if isa(ref, SSAValue) || isa(ref, Core.SSAValue)
-            ref = bodyparent.code[ref.id]
-        end
-        isa(ref, GlobalRef) || @show ref typeof(ref)
-        @assert isa(ref, GlobalRef)
-        @assert ref.mod == moduleof(frame)
-        cname = ref
-    end
+    # `methparent` need not be the method defined in `frame`: it may merely cover `sigtparent`, or be
+    # a different definition with the same signature. Then no running method corresponds to `name`.
+    methparent.sig <: sigtparent && sigtparent <: methparent.sig || return name, pc, lastpcparent
+    cname = isgen ? running_generator_name(methparent, moduleof(frame)) :
+                    running_body_name(methparent, moduleof(frame))
+    cname === nothing && return name, pc, lastpcparent
     return cname, pc, lastpcparent
 end
 
