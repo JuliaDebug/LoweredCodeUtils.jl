@@ -50,11 +50,11 @@ In this case, `lastpc == pc`.
 
 If no 3-argument `:method` expression is found, `nothing` will be returned in place of `(mt, sigt)`.
 """
-function signature(interp::Interpreter, frame::Frame, @nospecialize(stmt), pc::Int)
+function signature(interp::Interpreter, frame::Frame, @nospecialize(stmt), pc::Int, name::Union{GlobalRef,Nothing}=nothing)
     lastpc = frame.pc = pc
     while !ismethod3(stmt)  # wait for the 3-arg :method or 4-arg define_method
         if isanonymous_typedef(stmt)
-            lastpc = pc = step_through_methoddef(interp, frame, stmt)   # define an anonymous function
+            lastpc = pc = step_through_methoddef(interp, frame, stmt, name)   # define an anonymous function
         else
             lastpc = pc
             pc = throw_if_breakpoint(step_expr!(interp, frame, stmt, true))
@@ -110,12 +110,16 @@ function signature_top(frame, stmt::Expr, pc)
     return minid(method_sig(stmt), frame.framecode.src.code, pc, pc)
 end
 
-function step_through_methoddef(interp::Interpreter, frame::Frame, @nospecialize(stmt))
+# Define the type of an anonymous function and its first method. If that method is named `name`,
+# it is the one whose signature is being computed: stop before defining it. This happens for
+# anonymous functions with keyword arguments, whose first method can be the keyword body method.
+function step_through_methoddef(interp::Interpreter, frame::Frame, @nospecialize(stmt), name::Union{GlobalRef,Nothing}=nothing)
     while true
         pc = throw_if_breakpoint(step_expr!(interp, frame, stmt, true))
         pc === nothing && error("frame terminated before reaching a `:method` expression")
         ismethod(stmt) && return pc  # `stmt` was the `:method` expression, so the method is now defined
         stmt = pc_expr(frame, pc)
+        name !== nothing && ismethod3(stmt) && normalize_method_name(stmt, frame) === name && return pc
     end
 end
 
@@ -274,6 +278,12 @@ function normalize_defsig(@nospecialize(def), mod::Module)
     return def
 end
 normalize_defsig(@nospecialize(def), frame::Frame) = normalize_defsig(def, moduleof(frame))
+
+# The normalized name of the method defined by `stmt`
+function normalize_method_name(@nospecialize(stmt), frame::Frame)
+    mod = method_module(stmt)
+    return normalize_defsig(method_name(stmt), mod !== nothing ? mod : moduleof(frame))
+end
 
 const CalledBy = Dict{GlobalRef,Union{GlobalRef,Bool,Nothing}}
 
@@ -634,8 +644,7 @@ function methoddef!(interp::Interpreter, signatures::Vector{MethodInfoKey}, fram
         return pc, pc3
     end
     ismethod1(stmt) || Base.invokelatest(error, "expected method opening, got ", stmt)
-    mmod = method_module(stmt)
-    name = normalize_defsig(method_name(stmt), mmod !== nothing ? mmod : moduleof(frame))
+    name = normalize_method_name(stmt, frame)
     if isa(name, Bool)
         error("not valid for anonymous methods")
     elseif name === missing
@@ -660,9 +669,7 @@ function methoddef!(interp::Interpreter, signatures::Vector{MethodInfoKey}, fram
                 found = true
                 break
             end
-            othermod = method_module(newstmt)
-            othername = normalize_defsig(method_name(newstmt),
-                othermod !== nothing ? othermod : moduleof(frame))
+            othername = normalize_method_name(newstmt, frame)
             if isa(othername, GlobalRef) && !startswith(String(othername.name), '#')
                 break
             end
@@ -670,7 +677,7 @@ function methoddef!(interp::Interpreter, signatures::Vector{MethodInfoKey}, fram
     end
     found || return nothing
     while true  # methods containing inner methods may need multiple trips through this loop
-        methinfo, pc = signature(interp, frame, stmt, pc)
+        methinfo, pc = signature(interp, frame, stmt, pc, name)
         stmt = pc_expr(frame, pc)
         while !ismethod3(stmt)
             pc = next_or_nothing(interp, frame, pc)  # this should not check define, we've probably already done this once
@@ -679,8 +686,7 @@ function methoddef!(interp::Interpreter, signatures::Vector{MethodInfoKey}, fram
         end
         pc3 = pc
         stmt = stmt::Expr
-        mmod3 = method_module(stmt)
-        name3 = normalize_defsig(method_name(stmt), mmod3 !== nothing ? mmod3 : moduleof(frame))
+        name3 = normalize_method_name(stmt, frame)
         methinfo === nothing && error("expected a signature")
         mt, sigt = methinfo
         # Methods like f(x::Ref{<:Real}) that use gensymmed typevars will not have the *exact*

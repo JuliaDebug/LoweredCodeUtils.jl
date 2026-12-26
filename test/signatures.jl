@@ -477,6 +477,21 @@ bodymethtest5(x, y=Dict(1=>2)) = 5
     end
     @test length(Lowering.ran173) == 1
 
+    # The type of an anonymous function may be defined between the opening of its keyword body
+    # method and the definition of that method
+    for (name, fex) in ((:anonkw1, :(function (x; kw=1) x + kw end)), (:anonkw2, :((x; kw=1) -> x + kw)))
+        frame = Frame(Lowering, :(const $name = $fex))
+        empty!(signatures)
+        pc = methoddefs!(signatures, frame; define=true)
+        @test length(signatures) == 3
+        while pc !== nothing
+            pc = JuliaInterpreter.step_expr!(JuliaInterpreter.RecursiveInterpreter(), frame, true)
+        end
+        g = @invokelatest getglobal(Lowering, name)
+        @test (@invokelatest g(1)) == 2
+        @test (@invokelatest g(1; kw=2)) == 3
+    end
+
     # Scoped names (https://github.com/timholy/Revise.jl/issues/568)
     ex = :(f568() = -1)
     Core.eval(Lowering, ex)
