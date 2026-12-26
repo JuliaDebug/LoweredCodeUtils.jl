@@ -33,6 +33,11 @@ module LoweringWorldAge
 function fworld end   # forward-declare the binding so it predates the world snapshot taken in the test
 end
 
+# A function whose methods cover, but do not equal, those of a definition not yet evaluated
+module LoweringCovered
+covered(x; k = 1) = 1
+end
+
 # For a copy of Base's `merge` of NamedTuples, defined with the lowering in use: Base's own was
 # lowered while bootstrapping, by flisp even where JuliaLowering lowers what follows, and the
 # two do not make the same generator for it
@@ -617,6 +622,21 @@ end
     @test length(signatures) == 1
     (mt, sig) = pop!(signatures)
     @test (mt, sig) === (ExternalMT.method_table, Tuple{typeof(ExternalMT.foo), Float64})
+end
+
+@testset "No covering method stands in for an undefined one" begin
+    # With `define = false`, the methods of `covered(x::Int; k)` do not exist, but `whichtt` finds the
+    # `covered(x; k)` methods that cover them. Recording those would make Revise delete them.
+    ex = :(covered(x::Int; k = 1) = 2)
+    covering = [which(LoweringCovered.covered, Tuple{Any}).sig,
+                which(Core.kwcall, Tuple{NamedTuple, typeof(LoweringCovered.covered), Any}).sig]
+    recorded = [sig for (_, sig) in collect_signatures(LoweringCovered, ex)]
+    @test isempty(intersect(recorded, covering))
+    Core.eval(LoweringCovered, ex)
+    recorded = [sig for (_, sig) in collect_signatures(LoweringCovered, ex)]
+    @test which(LoweringCovered.covered, Tuple{Int}).sig in recorded
+    @test which(Core.kwcall, Tuple{NamedTuple, typeof(LoweringCovered.covered), Int}).sig in recorded
+    @test isempty(intersect(recorded, covering))
 end
 
 @testset "normalize_defsig with a quoted Symbol callee (issue Revise#914)" begin

@@ -685,7 +685,11 @@ function methoddef!(interp::Interpreter, signatures::Vector{MethodInfoKey}, fram
         frame.pc = pc
         pc = define ? throw_if_breakpoint(step_expr!(interp, frame, stmt, true)) : next_or_nothing!(interp, frame)
         meth = whichtt(sigt, mt; world=Base.get_world_counter())
-        isa(meth, Method) && push!(signatures, MethodInfoKey(mt, meth.sig)) # inner methods are not visible
+        # When `stmt` was not evaluated, `whichtt` can return a more general method that covers `sigt`;
+        # its signature is not the one `stmt` defines.
+        if isa(meth, Method) && (meth.sig <: sigt && sigt <: meth.sig)
+            push!(signatures, MethodInfoKey(mt, meth.sig)) # inner methods are not visible
+        end
         name === name3 && return pc, pc3     # if this was an inner method we should keep going
         # this was an inner method, so the frame must still contain the outer method
         pc === nothing && error("frame terminated after inner method ", name3, " without defining ", name)
