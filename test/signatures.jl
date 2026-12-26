@@ -643,7 +643,7 @@ end
         qn = QuoteNode(val)
         @test LoweredCodeUtils.normalize_defsig(qn, QuotedCallee) === qn
     end
-    for (val, name) in ((sum, :sum), (Int, :Int64), (Base, :Base))
+    for (val, name) in ((sum, :sum), (Int, nameof(Int)), (Base, :Base))
         @test LoweredCodeUtils.normalize_defsig(QuoteNode(val), QuotedCallee) === GlobalRef(QuotedCallee, name)
     end
 
