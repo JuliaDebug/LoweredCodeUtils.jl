@@ -714,6 +714,61 @@ end
     end
 end
 
+module RunningNames
+struct Callable end
+(c::Callable)(x) = c(x, 1)      # ends in a call to a slot
+callsarg(f, x) = f(x)           # ends in a call to a slot
+other(x) = x
+callsother(x) = other(x)        # ends in a call to a `GlobalRef`
+callsqualified(x) = Base.sin(x)
+constant(x) = 1
+nocall(x) = (y = x; y)
+@generated generated(x) = :(x + 1)
+notgenerated(x) = other(x)
+covering(x; a = 1) = x + a
+end
+
+@testset "Running method is not the keyword method of the frame (issue #69)" begin
+    # Each definition replaces, or is covered by, a method that has no counterpart of the gensymmed
+    # method in the frame. Nothing should be renamed, printed, or skipped.
+    for ex in (:((c::Callable)(x; kw = 1) = x + kw),
+               :(callsarg(f, x; kw = 1) = f(x) + kw),
+               :(callsarg(f, x::Int; kw = 1) = f(x) + kw),
+               :(callsother(x; kw = 1) = x + kw),
+               :(callsqualified(x; kw = 1) = x + kw),
+               :(constant(x; kw = 1) = x + kw),
+               :(nocall(x; kw = 1) = x + kw),
+               :(generated(x; kw = 1) = x + kw),
+               :(@generated notgenerated(x) = :(x + 1)),
+               :(covering(x::Int; kw = 1) = x * kw))
+        frame = Frame(RunningNames, ex)
+        code = string(frame.framecode.src.code)
+        output = mktemp() do path, io
+            @test_logs redirect_stdout(() -> rename_framemethods!(frame), io)
+            close(io)
+            read(path, String)
+        end
+        @test isempty(output)
+        @test string(frame.framecode.src.code) == code
+    end
+
+    # The keyword method is defined, and `other` is left alone
+    signatures = MethodInfoKey[]
+    frame = Frame(RunningNames, :(callsother(x; kw = 1) = x + kw))
+    rename_framemethods!(frame)
+    methoddefs!(signatures, frame)
+    @test length(signatures) == 3
+    @test invokelatest(RunningNames.callsother, 1; kw = 5) == 6
+    @test length(methods(RunningNames.other)) == 1
+
+    # The body methods of `covering(x)` and `covering(x::Int)` belong to different functions
+    frame = Frame(RunningNames, :(covering(x::Int; kw = 1) = x * kw))
+    rename_framemethods!(frame)
+    methoddefs!(MethodInfoKey[], frame)
+    mgeneral, mspecific = which(RunningNames.covering, (Any,)), which(RunningNames.covering, (Int,))
+    @test invokelatest(bodymethod, mgeneral) !== invokelatest(bodymethod, mspecific)
+end
+
 module BreakpointRefTest end
 
 @testset "BreakpointRef from JuliaInterpreter is an error, not a pc" begin
